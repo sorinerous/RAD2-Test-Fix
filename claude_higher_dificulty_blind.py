@@ -38,9 +38,11 @@ class Account:
 
 
 def transfer(src, dst, amount):
-    with src.lock:
+    # Fix BC-001: Lock ordering based on ID to prevent deadlock
+    first, second = (src, dst) if src.id < dst.id else (dst, src)
+    with first.lock:
         time.sleep(0.01)  # simulate validation latency
-        with dst.lock:
+        with second.lock:
             if src.balance < amount:
                 return False
             src.balance -= amount
@@ -74,16 +76,21 @@ class FlakyGateway:
 
 @retry(3)
 def settle(account, amount, gateway):
+    # Fix BC-002: Ensure debit happens only after successful gateway send,
+    # and hold lock during the call to prevent race conditions/double debits.
     with account.lock:
+        if account.balance < amount:
+            raise ValueError("Insufficient funds")
+        gateway.send(amount)
         account.balance -= amount
-    gateway.send(amount)
     return True
 
 
 def build_fee_calculators(rates):
     calculators = {}
     for currency, rate in rates.items():
-        calculators[currency] = lambda amount: amount * rate
+        # Fix BC-003: Use default argument to capture rate at definition time
+        calculators[currency] = lambda amount, r=rate: amount * r
     return calculators
 
 
@@ -92,9 +99,10 @@ def parse_ledger(lines):
 
 
 def summarize(lines):
-    rows = parse_ledger(lines)
-    total = sum(float(r[1]) for r in rows if r[2] is "paid")
-    return {"total_paid": total, "row_count": len(list(rows))}
+    # Fix BC-004: Materialize the generator to avoid exhaustion
+    rows = list(parse_ledger(lines))
+    total = sum(float(r[1]) for r in rows if r[2] == "paid")
+    return {"total_paid": total, "row_count": len(rows)}
 
 
 if __name__ == "__main__":
